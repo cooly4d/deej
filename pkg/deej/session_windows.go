@@ -77,6 +77,14 @@ func newWCASession(
 		s.processName = process.Executable()
 		s.name = s.processName
 		s.humanReadableDesc = fmt.Sprintf("%s (pid %d)", s.processName, s.pid)
+
+		// Attribute embedded Edge WebView2 audio sessions (e.g. Tauri apps like Cider)
+		// to their real host application by walking up the parent process chain.
+		if hostExe, ok := resolveWebViewHostExecutable(process); ok {
+			s.processName = hostExe
+			s.name = hostExe
+			s.humanReadableDesc = fmt.Sprintf("%s via msedgewebview2.exe (pid %d)", hostExe, s.pid)
+		}
 	}
 
 	// use a self-identifying session name e.g. deej.sessions.chrome
@@ -195,4 +203,34 @@ func (s *masterSession) String() string {
 
 func (s *masterSession) markAsStale() {
 	s.stale = true
+}
+
+// resolveWebViewHostExecutable walks up the parent process tree for msedgewebview2.exe
+// audio utility subprocesses to find the real host application (e.g. Cider.exe).
+func resolveWebViewHostExecutable(process ps.Process) (string, bool) {
+	if !strings.EqualFold(process.Executable(), "msedgewebview2.exe") {
+		return "", false
+	}
+
+	cur := process
+	for depth := 0; depth < 6; depth++ {
+		ppid := cur.PPid()
+		if ppid <= 0 || ppid == cur.Pid() {
+			break
+		}
+
+		parent, err := ps.FindProcess(ppid)
+		if err != nil || parent == nil {
+			break
+		}
+
+		exe := strings.TrimSpace(parent.Executable())
+		if exe != "" && !strings.EqualFold(exe, "msedgewebview2.exe") {
+			return exe, true
+		}
+
+		cur = parent
+	}
+
+	return "", false
 }
