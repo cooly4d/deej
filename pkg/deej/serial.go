@@ -83,11 +83,12 @@ func (sio *SerialIO) Start() error {
 	}
 
 	sio.connOptions = serial.OpenOptions{
-		PortName:        sio.deej.config.ConnectionInfo.COMPort,
-		BaudRate:        uint(sio.deej.config.ConnectionInfo.BaudRate),
-		DataBits:        8,
-		StopBits:        1,
-		MinimumReadSize: uint(minimumReadSize),
+		PortName:              sio.deej.config.ConnectionInfo.COMPort,
+		BaudRate:              uint(sio.deej.config.ConnectionInfo.BaudRate),
+		DataBits:              8,
+		StopBits:              1,
+		MinimumReadSize:       uint(minimumReadSize),
+		InterCharacterTimeout: 5000, // ~50ms read timeout on Windows (go-serial divides by 100) to avoid empty-read spin
 	}
 
 	sio.logger.Debugw("Attempting serial connection",
@@ -205,6 +206,11 @@ func (sio *SerialIO) readLine(logger *zap.SugaredLogger, reader *bufio.Reader) c
 		for {
 			line, err := reader.ReadString('\n')
 			if err != nil {
+				// Windows CH340 can return empty reads while the Arduino finishes booting after DTR reset
+				if errors.Is(err, io.ErrNoProgress) {
+					time.Sleep(25 * time.Millisecond)
+					continue
+				}
 
 				if sio.deej.Verbose() {
 					logger.Warnw("Failed to read line from serial", "error", err, "line", line)

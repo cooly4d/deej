@@ -13,10 +13,20 @@ import (
 	"github.com/omriharel/deej/pkg/deej/util"
 )
 
+// AudioSwitchConfig defines a slider used as a 2-position default audio output switcher
+type AudioSwitchConfig struct {
+	Enabled    bool
+	Slider     int
+	HighDevice string
+	LowDevice  string
+}
+
 // CanonicalConfig provides application-wide access to configuration fields,
 // as well as loading/file watching logic for deej's configuration file
 type CanonicalConfig struct {
 	SliderMapping *sliderMap
+
+	AudioSwitch AudioSwitchConfig
 
 	ConnectionInfo struct {
 		COMPort  string
@@ -49,6 +59,10 @@ const (
 	configType = "yaml"
 
 	configKeySliderMapping       = "slider_mapping"
+	configKeyAudioSwitch         = "audio_switch"
+	configKeyAudioSwitchSlider   = "audio_switch.slider"
+	configKeyAudioSwitchHigh     = "audio_switch.high_device"
+	configKeyAudioSwitchLow      = "audio_switch.low_device"
 	configKeyInvertSliders       = "invert_sliders"
 	configKeyCOMPort             = "com_port"
 	configKeyBaudRate            = "baud_rate"
@@ -145,6 +159,7 @@ func (cc *CanonicalConfig) Load() error {
 	cc.logger.Info("Loaded config successfully")
 	cc.logger.Infow("Config values",
 		"sliderMapping", cc.SliderMapping,
+		"audioSwitch", cc.AudioSwitch,
 		"connectionInfo", cc.ConnectionInfo,
 		"invertSliders", cc.InvertSliders)
 
@@ -238,6 +253,23 @@ func (cc *CanonicalConfig) populateFromVipers() error {
 
 	cc.InvertSliders = cc.userConfig.GetBool(configKeyInvertSliders)
 	cc.NoiseReductionLevel = cc.userConfig.GetString(configKeyNoiseReductionLevel)
+
+	// optional slider-based default audio output switcher
+	cc.AudioSwitch = AudioSwitchConfig{}
+	if cc.userConfig.IsSet(configKeyAudioSwitch) && cc.userConfig.IsSet(configKeyAudioSwitchSlider) {
+		sliderIdx := cc.userConfig.GetInt(configKeyAudioSwitchSlider)
+		highDevice := strings.TrimSpace(cc.userConfig.GetString(configKeyAudioSwitchHigh))
+		lowDevice := strings.TrimSpace(cc.userConfig.GetString(configKeyAudioSwitchLow))
+
+		if sliderIdx >= 0 && highDevice != "" && lowDevice != "" {
+			cc.AudioSwitch = AudioSwitchConfig{
+				Enabled:    true,
+				Slider:     sliderIdx,
+				HighDevice: highDevice,
+				LowDevice:  lowDevice,
+			}
+		}
+	}
 
 	cc.logger.Debug("Populated config fields from vipers")
 

@@ -23,6 +23,8 @@ type sessionMap struct {
 
 	lastSessionRefresh time.Time
 	unmappedSessions   []Session
+
+	lastAudioSwitchZone string
 }
 
 const (
@@ -52,6 +54,10 @@ const (
 	// to manually refresh sessions). a cleaner way to do this down the line is by registering to notifications
 	// whenever a new session is added, but that's too hard to justify for how easy this solution is
 	maxTimeBetweenSessionRefreshes = time.Second * 45
+
+	// hysteresis thresholds for slider-based default audio output switching (30%..70% deadzone)
+	audioSwitchHighThreshold float32 = 0.70
+	audioSwitchLowThreshold  float32 = 0.30
 )
 
 // this matches friendly device names (on Windows), e.g. "Headphones (Realtek Audio)"
@@ -130,6 +136,7 @@ func (m *sessionMap) setupOnConfigReload() {
 			select {
 			case <-configReloadedChannel:
 				m.logger.Info("Detected config reload, attempting to re-acquire all audio sessions")
+				m.lastAudioSwitchZone = ""
 				m.refreshSessions(false)
 			}
 		}
@@ -208,6 +215,12 @@ func (m *sessionMap) sessionMapped(session Session) bool {
 
 func (m *sessionMap) handleSliderMoveEvent(event SliderMoveEvent) {
 
+	// handle optional slider-based default audio output switching before normal volume routing
+	if m.deej.config.AudioSwitch.Enabled && event.SliderID == m.deej.config.AudioSwitch.Slider {
+		m.handleAudioSwitchSlider(event.PercentValue)
+		return
+	}
+
 	// first of all, ensure our session map isn't moldy
 	if m.lastSessionRefresh.Add(maxTimeBetweenSessionRefreshes).Before(time.Now()) {
 		m.logger.Debug("Stale session map detected on slider move, refreshing")
@@ -267,6 +280,52 @@ func (m *sessionMap) handleSliderMoveEvent(event SliderMoveEvent) {
 		// performance: the reason that forcing a refresh here is okay is that we'll only get here
 		// when a session's SetVolume call errored, such as in the case of a stale master session
 		// (or another, more catastrophic failure happens)
+		m.refreshSessions(true)
+	}
+}
+
+func (m *sessionMap) handleAudioSwitchSlider(percentValue float32) {
+	cfg := m.deej.config.AudioSwitch
+
+	var targetZone string
+	var targetDevice string
+
+	if percentValue >= audioSwitchHighThreshold {
+		targetZone = "high"
+		targetDevice = cfg.HighDevice
+	} else if percentValue <= audioSwitchLowThreshold {
+		targetZone = "low"
+		targetDevice = cfg.LowDevice
+	} else {
+		// inside deadzone (30%..70%): ignore to prevent flickering
+		return
+	}
+
+	if targetZone == m.lastAudioSwitchZone {
+		return
+	}
+
+	changed, resolvedName, err := setDefaultAudioOutputDevice(targetDevice)
+	if err != nil {
+		m.logger.Warnw("Failed to switch default audio output device",
+			"targetDevice", targetDevice,
+			"zone", targetZone,
+			"error", err)
+		return
+	}
+
+	m.lastAudioSwitchZone = targetZone
+
+	if changed {
+		m.logger.Infow("Switched default audio output device",
+			"device", resolvedName,
+			"zone", targetZone)
+
+		m.deej.notifier.Notify("Audio output switched",
+			fmt.Sprintf("Now using %s", resolvedName))
+
+		// brief pause for Windows to move audio streams, then refresh sessions
+		time.Sleep(150 * time.Millisecond)
 		m.refreshSessions(true)
 	}
 }
