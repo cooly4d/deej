@@ -19,6 +19,7 @@ type AudioSwitchConfig struct {
 	Slider     int
 	HighDevice string
 	LowDevice  string
+	Notify     bool
 }
 
 // CanonicalConfig provides application-wide access to configuration fields,
@@ -63,6 +64,7 @@ const (
 	configKeyAudioSwitchSlider   = "audio_switch.slider"
 	configKeyAudioSwitchHigh     = "audio_switch.high_device"
 	configKeyAudioSwitchLow      = "audio_switch.low_device"
+	configKeyAudioSwitchNotify   = "audio_switch.notify"
 	configKeyInvertSliders       = "invert_sliders"
 	configKeyCOMPort             = "com_port"
 	configKeyBaudRate            = "baud_rate"
@@ -267,6 +269,7 @@ func (cc *CanonicalConfig) populateFromVipers() error {
 				Slider:     sliderIdx,
 				HighDevice: highDevice,
 				LowDevice:  lowDevice,
+				Notify:     cc.userConfig.GetBool(configKeyAudioSwitchNotify),
 			}
 		}
 	}

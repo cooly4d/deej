@@ -321,8 +321,10 @@ func (m *sessionMap) handleAudioSwitchSlider(percentValue float32) {
 			"device", resolvedName,
 			"zone", targetZone)
 
-		m.deej.notifier.Notify("Audio output switched",
-			fmt.Sprintf("Now using %s", resolvedName))
+		if cfg.Notify {
+			m.deej.notifier.Notify("Audio output switched",
+				fmt.Sprintf("Now using %s", resolvedName))
+		}
 
 		// brief pause for Windows to move audio streams, then refresh sessions
 		time.Sleep(150 * time.Millisecond)
