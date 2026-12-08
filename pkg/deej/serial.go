@@ -92,24 +92,34 @@ func (sio *SerialIO) resolveCOMPort() (string, error) {
 	return configured, nil
 }
 
-// Start attempts to connect to our arduino chip (and starts background reconnect if the board isn't plugged in yet)
+// Start attempts to connect to our arduino chip (and starts background reconnect on any transient/unplugged error)
 func (sio *SerialIO) Start() error {
-	if err := sio.connectOnce(false); err != nil {
-		// If the port is busy (e.g. another deej or Serial Monitor), surface the error so the user is notified
-		if errors.Is(err, os.ErrPermission) {
-			return err
-		}
+	var err error
 
-		// If the device isn't plugged in yet (auto or missing COM port), keep waiting in the background
-		if errors.Is(err, errNoAutoCOMPortFound) || errors.Is(err, os.ErrNotExist) {
-			sio.logger.Warnw("Arduino not detected yet, will keep checking in the background", "error", err)
-			sio.startReconnectLoop(false)
+	// Retry brief permission errors (e.g. port still releasing after sleep/restart) before treating as busy
+	for attempt := 0; attempt < 3; attempt++ {
+		err = sio.connectOnce(false)
+		if err == nil {
 			return nil
 		}
+		if !errors.Is(err, os.ErrPermission) {
+			break
+		}
+		if attempt < 2 {
+			sio.logger.Debugw("Serial port temporarily busy on startup, retrying", "attempt", attempt+1, "error", err)
+			time.Sleep(1500 * time.Millisecond)
+		}
+	}
 
+	// If the port is still busy after retries (e.g. Arduino Serial Monitor or another deej), surface it
+	if errors.Is(err, os.ErrPermission) {
 		return err
 	}
 
+	// For missing/unplugged boards OR transient CH340 boot/wake errors ("Incorrect function.",
+	// "A device attached to the system is not functioning."), keep retrying in the background
+	sio.logger.Warnw("Serial connection not ready yet, will keep retrying in the background", "error", err)
+	sio.startReconnectLoop(false)
 	return nil
 }
 
