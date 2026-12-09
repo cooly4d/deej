@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -149,13 +150,23 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 		minimumReadSize = 1
 	}
 
+	// On Windows, go-serial divides InterCharacterTimeout by 100 to set ReadTotalTimeoutConstant (ms).
+	// Using 0 passes MAXDWORD-1 (which causes immediate empty reads on CH340), while a tiny timeout
+	// (e.g. 50ms) causes frequent read-timeout cancellations that trigger CH341S64.SYS races.
+	// 500000 -> 5000ms: ReadFile still returns immediately on any incoming byte, and never times out
+	// during normal streaming.
+	interCharacterTimeout := uint(0)
+	if runtime.GOOS == "windows" {
+		interCharacterTimeout = 500000
+	}
+
 	connOptions := serial.OpenOptions{
 		PortName:              portName,
 		BaudRate:              uint(sio.deej.config.ConnectionInfo.BaudRate),
 		DataBits:              8,
 		StopBits:              1,
 		MinimumReadSize:       uint(minimumReadSize),
-		InterCharacterTimeout: 5000, // ~50ms read timeout on Windows (go-serial divides by 100) to avoid empty-read spin
+		InterCharacterTimeout: interCharacterTimeout,
 	}
 
 	sio.logger.Debugw("Attempting serial connection",
