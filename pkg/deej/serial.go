@@ -6,11 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
-	"runtime"
-	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/jacobsa/go-serial/serial"
@@ -42,7 +40,9 @@ type SerialIO struct {
 	connOptions serial.OpenOptions
 	conn        io.ReadWriteCloser
 
-	lastKnownNumSliders        int
+	frameMu                    sync.Mutex
+	rawValues                  []uint16
+	resetSliders               atomic.Bool
 	currentSliderPercentValues []float32
 
 	sliderMoveConsumers []chan SliderMoveEvent
@@ -53,8 +53,6 @@ type SliderMoveEvent struct {
 	SliderID     int
 	PercentValue float32
 }
-
-var expectedLinePattern = regexp.MustCompile(`^\d{1,4}(\|\d{1,4})*\r\n$`)
 
 // NewSerialIO creates a SerialIO instance that uses the provided deej
 // instance's connection info to establish communications with the arduino chip
@@ -150,23 +148,19 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 		minimumReadSize = 1
 	}
 
-	// On Windows, go-serial divides InterCharacterTimeout by 100 to set ReadTotalTimeoutConstant (ms).
-	// Using 0 passes MAXDWORD-1 (which causes immediate empty reads on CH340), while a tiny timeout
-	// (e.g. 50ms) causes frequent read-timeout cancellations that trigger CH341S64.SYS races.
-	// 500000 -> 5000ms: ReadFile still returns immediately on any incoming byte, and never times out
-	// during normal streaming.
-	interCharacterTimeout := uint(0)
-	if runtime.GOOS == "windows" {
-		interCharacterTimeout = 500000
-	}
-
+	// Leave InterCharacterTimeout at 0 (stock deej). On Windows go-serial then sets
+	// ReadTotalTimeoutConstant to MAXDWORD-1, so the CH340 driver never arms a per-read timeout timer.
+	// Any finite value (50ms, 5s) arms and cancels a kernel timer on every ReadFile, and CH341S64.SYS
+	// (3.9.2024.9 and 4.0.2026.2 alike) races that cancel against read completion: a DPC dereferences
+	// NULL+0x38 and bugchecks with 0xD1 at CH341S64+0x48a1. That blue-screened the PC on 2026-12-08,
+	// 12-09 and 12-16, only with builds that set a timeout. Empty CH340 reads are handled in readLine
+	// (io.ErrNoProgress backoff), so no timeout is needed for them.
 	connOptions := serial.OpenOptions{
-		PortName:              portName,
-		BaudRate:              uint(sio.deej.config.ConnectionInfo.BaudRate),
-		DataBits:              8,
-		StopBits:              1,
-		MinimumReadSize:       uint(minimumReadSize),
-		InterCharacterTimeout: interCharacterTimeout,
+		PortName:        portName,
+		BaudRate:        uint(sio.deej.config.ConnectionInfo.BaudRate),
+		DataBits:        8,
+		StopBits:        1,
+		MinimumReadSize: uint(minimumReadSize),
 	}
 
 	sio.logger.Debugw("Attempting serial connection",
@@ -192,7 +186,7 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 	sio.conn = conn
 	sio.connected = true
 	sio.connStopChan = connStopChan
-	sio.lastKnownNumSliders = 0
+	sio.resetSliders.Store(true)
 	sio.mu.Unlock()
 
 	namedLogger := sio.logger.Named(strings.ToLower(connOptions.PortName))
@@ -335,7 +329,7 @@ func (sio *SerialIO) setupOnConfigReload() {
 				// is still cleared. this is kind of ugly, but shouldn't cause any issues
 				go func() {
 					<-time.After(stopDelay)
-					sio.lastKnownNumSliders = 0
+					sio.resetSliders.Store(true)
 				}()
 
 				// if connection params have changed, attempt to stop and start the connection
@@ -422,48 +416,51 @@ func (sio *SerialIO) readLine(logger *zap.SugaredLogger, reader *bufio.Reader, s
 	return ch, errCh
 }
 
-func (sio *SerialIO) handleLine(logger *zap.SugaredLogger, line string) {
+// Parse into reusable storage. Reject the entire frame before changing any
+// slider if a field is malformed or outside the Arduino ADC range.
+func parseSliders(line string, values []uint16) []uint16 {
+	if !strings.HasSuffix(line, "\r\n") {
+		return nil
+	}
+	values = values[:0]
+	var n uint16
+	digits := 0
+	for i := 0; i < len(line)-1; i++ {
+		c := line[i]
+		if c == '|' || i == len(line)-2 {
+			if digits == 0 || n > 1023 {
+				return nil
+			}
+			values = append(values, n)
+			n, digits = 0, 0
+		} else {
+			if c < '0' || c > '9' || digits == 4 {
+				return nil
+			}
+			n = n*10 + uint16(c-'0')
+			digits++
+		}
+	}
+	return values
+}
 
-	// this function receives an unsanitized line which is guaranteed to end with LF,
-	// but most lines will end with CRLF. it may also have garbage instead of
-	// deej-formatted values, so we must check for that! just ignore bad ones
-	if !expectedLinePattern.MatchString(line) {
+func (sio *SerialIO) handleLine(logger *zap.SugaredLogger, line string) {
+	// A previous connection may still be finishing its last frame.
+	sio.frameMu.Lock()
+	defer sio.frameMu.Unlock()
+	values := parseSliders(line, sio.rawValues)
+	if values == nil {
 		return
 	}
-
-	// trim the suffix
-	line = strings.TrimSuffix(line, "\r\n")
-
-	// split on pipe (|), this gives a slice of numerical strings between "0" and "1023"
-	splitLine := strings.Split(line, "|")
-	numSliders := len(splitLine)
-
-	// update our slider count, if needed - this will send slider move events for all
-	if numSliders != sio.lastKnownNumSliders {
-		logger.Infow("Detected sliders", "amount", numSliders)
-		sio.lastKnownNumSliders = numSliders
-		sio.currentSliderPercentValues = make([]float32, numSliders)
-
-		// reset everything to be an impossible value to force the slider move event later
-		for idx := range sio.currentSliderPercentValues {
-			sio.currentSliderPercentValues[idx] = -1.0
+	sio.rawValues = values
+	if sio.resetSliders.Swap(false) || len(values) != len(sio.currentSliderPercentValues) {
+		logger.Infow("Detected sliders", "amount", len(values))
+		sio.currentSliderPercentValues = make([]float32, len(values))
+		for i := range values {
+			sio.currentSliderPercentValues[i] = -1
 		}
 	}
-
-	// for each slider:
-	moveEvents := []SliderMoveEvent{}
-	for sliderIdx, stringValue := range splitLine {
-
-		// convert string values to integers ("1023" -> 1023)
-		number, _ := strconv.Atoi(stringValue)
-
-		// turns out the first line could come out dirty sometimes (i.e. "4558|925|41|643|220")
-		// so let's check the first number for correctness just in case
-		if sliderIdx == 0 && number > 1023 {
-			sio.logger.Debugw("Got malformed line from serial, ignoring", "line", line)
-			return
-		}
-
+	for sliderIdx, number := range values {
 		// map the value from raw to a "dirty" float between 0 and 1 (e.g. 0.15451...)
 		dirtyFloat := float32(number) / 1023.0
 
@@ -481,22 +478,12 @@ func (sio *SerialIO) handleLine(logger *zap.SugaredLogger, line string) {
 			// if it does, update the saved value and create a move event
 			sio.currentSliderPercentValues[sliderIdx] = normalizedScalar
 
-			moveEvents = append(moveEvents, SliderMoveEvent{
-				SliderID:     sliderIdx,
-				PercentValue: normalizedScalar,
-			})
-
+			event := SliderMoveEvent{SliderID: sliderIdx, PercentValue: normalizedScalar}
 			if sio.deej.Verbose() {
-				logger.Debugw("Slider moved", "event", moveEvents[len(moveEvents)-1])
+				logger.Debugw("Slider moved", "event", event)
 			}
-		}
-	}
-
-	// deliver move events if there are any, towards all potential consumers
-	if len(moveEvents) > 0 {
-		for _, consumer := range sio.sliderMoveConsumers {
-			for _, moveEvent := range moveEvents {
-				consumer <- moveEvent
+			for _, consumer := range sio.sliderMoveConsumers {
+				consumer <- event
 			}
 		}
 	}

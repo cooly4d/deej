@@ -18,11 +18,13 @@ type sessionMap struct {
 
 	m    map[string][]Session
 	lock sync.Locker
+	// Serialize refresh and volume operations so a refresh cannot release a live COM handle.
+	operations sync.Mutex
 
 	sessionFinder SessionFinder
 
 	lastSessionRefresh time.Time
-	unmappedSessions   []Session
+	unmappedKeys       []string
 
 	lastAudioSwitchZone string
 }
@@ -92,6 +94,9 @@ func (m *sessionMap) initialize() error {
 }
 
 func (m *sessionMap) release() error {
+	m.operations.Lock()
+	defer m.operations.Unlock()
+	m.clear()
 	if err := m.sessionFinder.Release(); err != nil {
 		m.logger.Warnw("Failed to release session finder during session map release", "error", err)
 		return fmt.Errorf("release session finder during release: %w", err)
@@ -106,7 +111,7 @@ func (m *sessionMap) getAndAddSessions() error {
 
 	// mark that we're refreshing before anything else
 	m.lastSessionRefresh = time.Now()
-	m.unmappedSessions = nil
+	m.unmappedKeys = nil
 
 	sessions, err := m.sessionFinder.GetAllSessions()
 	if err != nil {
@@ -119,7 +124,7 @@ func (m *sessionMap) getAndAddSessions() error {
 
 		if !m.sessionMapped(session) {
 			m.logger.Debugw("Tracking unmapped session", "session", session)
-			m.unmappedSessions = append(m.unmappedSessions, session)
+			m.unmappedKeys = append(m.unmappedKeys, session.Key())
 		}
 	}
 
@@ -136,8 +141,10 @@ func (m *sessionMap) setupOnConfigReload() {
 			select {
 			case <-configReloadedChannel:
 				m.logger.Info("Detected config reload, attempting to re-acquire all audio sessions")
+				m.operations.Lock()
 				m.lastAudioSwitchZone = ""
 				m.refreshSessions(false)
+				m.operations.Unlock()
 			}
 		}
 	}()
@@ -214,6 +221,8 @@ func (m *sessionMap) sessionMapped(session Session) bool {
 }
 
 func (m *sessionMap) handleSliderMoveEvent(event SliderMoveEvent) {
+	m.operations.Lock()
+	defer m.operations.Unlock()
 
 	// handle optional slider-based default audio output switching before normal volume routing
 	if m.deej.config.AudioSwitch.Enabled && event.SliderID == m.deej.config.AudioSwitch.Slider {
@@ -373,12 +382,7 @@ func (m *sessionMap) applyTargetTransform(specialTargetName string) []string {
 
 	// get currently unmapped sessions
 	case specialTargetAllUnmapped:
-		targetKeys := make([]string, len(m.unmappedSessions))
-		for sessionIdx, session := range m.unmappedSessions {
-			targetKeys[sessionIdx] = session.Key()
-		}
-
-		return targetKeys
+		return m.unmappedKeys
 	}
 
 	return nil

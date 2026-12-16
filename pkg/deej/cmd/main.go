@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"fmt"
+	"os"
 
 	"github.com/omriharel/deej/pkg/deej"
 )
@@ -23,6 +24,12 @@ func init() {
 
 func main() {
 
+	// Install before startup so a panic in any goroutine reaches the crash log.
+	if buildType == "release" {
+		if err := deej.EnableCrashLog(); err != nil {
+			fmt.Fprintln(os.Stderr, "Cannot enable crash log:", err)
+		}
+	}
 	// first we need a logger
 	logger, err := deej.NewLogger(buildType)
 	if err != nil {

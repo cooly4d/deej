@@ -1,6 +1,9 @@
 package deej
 
 import (
+	"os"
+	"path/filepath"
+
 	"github.com/getlantern/systray"
 
 	"github.com/omriharel/deej/pkg/deej/icon"
@@ -39,6 +42,9 @@ func (d *Deej) initializeTray(onDone func()) {
 
 				// quit
 				case <-quit.ClickedCh:
+					if err := setWatchdogPaused(true); err != nil {
+						logger.Warnw("Could not pause watchdog", "error", err)
+					}
 					logger.Info("Quit menu item clicked, stopping")
 
 					d.signalStop()
@@ -62,7 +68,9 @@ func (d *Deej) initializeTray(onDone func()) {
 
 					// performance: the reason that forcing a refresh here is okay is that users can't spam the
 					// right-click -> select-this-option sequence at a rate that's meaningful to performance
+					d.sessions.operations.Lock()
 					d.sessions.refreshSessions(true)
+					d.sessions.operations.Unlock()
 				}
 			}
 		}()
@@ -83,4 +91,25 @@ func (d *Deej) initializeTray(onDone func()) {
 func (d *Deej) stopTray() {
 	d.logger.Debug("Quitting tray")
 	systray.Quit()
+}
+
+// Only an explicit tray Quit pauses automatic launches. Keep the marker beside
+// the optional Windows watchdog so other installations are unaffected.
+func setWatchdogPaused(paused bool) error {
+	exe, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	dir := filepath.Dir(exe)
+	if _, err = os.Stat(filepath.Join(dir, "deej-watchdog.exe")); os.IsNotExist(err) {
+		return nil
+	}
+	path := filepath.Join(dir, ".deej-paused")
+	if paused {
+		return os.WriteFile(path, nil, 0600)
+	}
+	if err := os.Remove(path); !os.IsNotExist(err) {
+		return err
+	}
+	return nil
 }

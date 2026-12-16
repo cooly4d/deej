@@ -3,12 +3,15 @@ package deej
 import (
 	"errors"
 	"fmt"
+	"runtime"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 	"unsafe"
 
 	ole "github.com/go-ole/go-ole"
+	ps "github.com/mitchellh/go-ps"
 	wca "github.com/moutend/go-wca"
 	"go.uber.org/zap"
 )
@@ -22,6 +25,7 @@ type wcaSessionFinder struct {
 	// needed for device change notifications
 	mmDeviceEnumerator      *wca.IMMDeviceEnumerator
 	mmNotificationClient    *wca.IMMNotificationClient
+	notificationMu          sync.Mutex
 	lastDefaultDeviceChange time.Time
 
 	// our master input and output sessions
@@ -55,8 +59,9 @@ func newSessionFinder(logger *zap.SugaredLogger) (SessionFinder, error) {
 }
 
 func (sf *wcaSessionFinder) GetAllSessions() ([]Session, error) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
 	sessions := []Session{}
-
 	// we must call this every time we're about to list devices, i think. could be wrong
 	if err := ole.CoInitializeEx(0, ole.COINIT_APARTMENTTHREADED); err != nil {
 
@@ -88,6 +93,14 @@ func (sf *wcaSessionFinder) GetAllSessions() ([]Session, error) {
 
 	}
 	defer ole.CoUninitialize()
+	complete := false
+	defer func() {
+		if !complete {
+			for _, s := range sessions {
+				s.Release()
+			}
+		}
+	}()
 
 	// ensure we have a device enumerator
 	if err := sf.getDeviceEnumerator(); err != nil {
@@ -118,23 +131,24 @@ func (sf *wcaSessionFinder) GetAllSessions() ([]Session, error) {
 	}
 
 	// get the master output session
-	sf.masterOut, err = sf.getMasterSession(defaultOutputEndpoint, masterSessionName, masterSessionName)
+	masterOut, err := sf.getMasterSession(defaultOutputEndpoint, masterSessionName, masterSessionName)
 	if err != nil {
 		sf.logger.Warnw("Failed to get master audio output session", "error", err)
 		return nil, fmt.Errorf("get master audio output session: %w", err)
 	}
 
-	sessions = append(sessions, sf.masterOut)
+	sessions = append(sessions, masterOut)
 
+	var masterIn *masterSession
 	// get the master input session, if a default input device exists
 	if defaultInputEndpoint != nil {
-		sf.masterIn, err = sf.getMasterSession(defaultInputEndpoint, inputSessionName, inputSessionName)
+		masterIn, err = sf.getMasterSession(defaultInputEndpoint, inputSessionName, inputSessionName)
 		if err != nil {
 			sf.logger.Warnw("Failed to get master audio input session", "error", err)
 			return nil, fmt.Errorf("get master audio input session: %w", err)
 		}
 
-		sessions = append(sessions, sf.masterIn)
+		sessions = append(sessions, masterIn)
 	}
 
 	// enumerate all devices and make their "master" sessions bindable by friendly name;
@@ -144,6 +158,10 @@ func (sf *wcaSessionFinder) GetAllSessions() ([]Session, error) {
 		return nil, fmt.Errorf("enumerate device sessions: %w", err)
 	}
 
+	sf.notificationMu.Lock()
+	sf.masterOut, sf.masterIn = masterOut, masterIn
+	sf.notificationMu.Unlock()
+	complete = true
 	return sessions, nil
 }
 
@@ -250,6 +268,18 @@ func (sf *wcaSessionFinder) enumerateAndAddSessions(sessions *[]Session) error {
 		return fmt.Errorf("enumerate active audio endpoints: %w", err)
 	}
 
+	defer deviceCollection.Release()
+
+	// On Windows ps.FindProcess takes a system-wide snapshot on every call.
+	// Share one snapshot across all endpoints and WebView parent lookups.
+	processes, err := ps.Processes()
+	if err != nil {
+		return fmt.Errorf("snapshot audio processes: %w", err)
+	}
+	byPID := make(map[int]ps.Process, len(processes))
+	for _, p := range processes {
+		byPID[p.Pid()] = p
+	}
 	// check how many devices there are
 	var deviceCount uint32
 
@@ -282,6 +312,10 @@ func (sf *wcaSessionFinder) enumerateAndAddSessions(sessions *[]Session) error {
 
 			return fmt.Errorf("query device %d IMMEndpoint: %w", deviceIdx, err)
 		}
+
+		// receive a useful object instead of our dispatch
+		endpointType := (*wca.IMMEndpoint)(unsafe.Pointer(dispatch))
+		defer endpointType.Release()
 
 		// get the device's property store
 		var propertyStore *wca.IPropertyStore
@@ -320,10 +354,6 @@ func (sf *wcaSessionFinder) enumerateAndAddSessions(sessions *[]Session) error {
 		// device friendly name i.e. "Headphones (Realtek Audio)"
 		endpointFriendlyName := value.String()
 
-		// receive a useful object instead of our dispatch
-		endpointType := (*wca.IMMEndpoint)(unsafe.Pointer(dispatch))
-		defer endpointType.Release()
-
 		var dataFlow uint32
 		if err := endpointType.GetDataFlow(&dataFlow); err != nil {
 			sf.logger.Warnw("Failed to get data flow for endpoint",
@@ -341,7 +371,7 @@ func (sf *wcaSessionFinder) enumerateAndAddSessions(sessions *[]Session) error {
 
 		// if the device is an output device, enumerate and add its per-process audio sessions
 		if dataFlow == wca.ERender {
-			if err := sf.enumerateAndAddProcessSessions(endpoint, endpointFriendlyName, sessions); err != nil {
+			if err := sf.enumerateAndAddProcessSessions(endpoint, endpointFriendlyName, sessions, byPID); err != nil {
 				sf.logger.Warnw("Failed to enumerate and add process sessions for device",
 					"deviceIdx", deviceIdx,
 					"error", err)
@@ -375,6 +405,7 @@ func (sf *wcaSessionFinder) enumerateAndAddProcessSessions(
 	endpoint *wca.IMMDevice,
 	endpointFriendlyName string,
 	sessions *[]Session,
+	byPID map[int]ps.Process,
 ) error {
 
 	sf.logger.Debugw("Enumerating and adding process sessions for audio output device",
@@ -433,6 +464,7 @@ func (sf *wcaSessionFinder) enumerateAndAddProcessSessions(
 				"error", err,
 				"sessionIdx", sessionIdx)
 
+			audioSessionControl.Release()
 			return fmt.Errorf("query session %d IAudioSessionControl2: %w", sessionIdx, err)
 		}
 
@@ -461,6 +493,7 @@ func (sf *wcaSessionFinder) enumerateAndAddProcessSessions(
 					"isSystemSoundsError", isSystemSoundsErr,
 					"sessionIdx", sessionIdx)
 
+				audioSessionControl2.Release()
 				return fmt.Errorf("query session %d pid: %w", sessionIdx, err)
 			}
 
@@ -475,6 +508,7 @@ func (sf *wcaSessionFinder) enumerateAndAddProcessSessions(
 				"error", err,
 				"sessionIdx", sessionIdx)
 
+			audioSessionControl2.Release()
 			return fmt.Errorf("query session %d ISimpleAudioVolume: %w", sessionIdx, err)
 		}
 
@@ -482,7 +516,7 @@ func (sf *wcaSessionFinder) enumerateAndAddProcessSessions(
 		simpleAudioVolume := (*wca.ISimpleAudioVolume)(unsafe.Pointer(dispatch))
 
 		// create the deej session object
-		newSession, err := newWCASession(sf.sessionLogger, audioSessionControl2, simpleAudioVolume, pid, sf.eventCtx)
+		newSession, err := newWCASession(sf.sessionLogger, audioSessionControl2, simpleAudioVolume, pid, byPID, sf.eventCtx)
 		if err != nil {
 
 			// this could just mean this process is already closed by now, and the session will be cleaned up later by the OS
@@ -516,6 +550,8 @@ func (sf *wcaSessionFinder) defaultDeviceChangedCallback(
 	lpcwstr uintptr,
 ) (hResult uintptr) {
 
+	sf.notificationMu.Lock()
+	defer sf.notificationMu.Unlock()
 	// filter out calls that happen in rapid succession
 	now := time.Now()
 

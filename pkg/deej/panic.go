@@ -1,68 +1,29 @@
 package deej
 
 import (
-	"bytes"
-	"fmt"
-	"io/ioutil"
 	"os"
 	"path/filepath"
 	"runtime/debug"
-	"time"
-
-	"github.com/omriharel/deej/pkg/deej/util"
 )
 
-const (
-	crashlogFilename        = "deej-crash-%s.log"
-	crashlogTimestampFormat = "2006.01.02-15.04.05"
-
-	crashMessage = `-----------------------------------------------------------------
-                        deej crashlog
------------------------------------------------------------------
-Unfortunately, deej has crashed. This really shouldn't happen!
-If you've just encountered this, please contact @omriharel and attach this error log.
-You can also join the deej Discord server at https://discord.gg/nf88NJu.
------------------------------------------------------------------
-Time: %s
-Panic occurred: %s
-Stack trace:
-%s
------------------------------------------------------------------
-`
-)
-
-func (d *Deej) recoverFromPanic() {
-	r := recover()
-
-	if r == nil {
-		return
+// EnableCrashLog duplicates unhandled panics and runtime fatal errors to disk.
+// The runtime retains its own handle. No recovery goroutine or shutdown locks
+// are needed, even if the failing goroutine holds an application lock.
+func EnableCrashLog() error {
+	if err := os.MkdirAll(logDirectory, 0700); err != nil {
+		return err
 	}
-
-	// if we got here, we're recovering from a panic!
-	now := time.Now()
-
-	// that would suck
-	if err := util.EnsureDirExists(logDirectory); err != nil {
-		panic(fmt.Errorf("ensure crashlog dir exists: %w", err))
+	path := filepath.Join(logDirectory, "deej-crash.log")
+	// Keep the last report across successful restarts. Rotate only large logs.
+	if info, err := os.Stat(path); err == nil && info.Size() >= 1<<20 {
+		if err := os.Rename(path, path+".previous"); err != nil {
+			return err
+		}
 	}
-
-	crashlogBytes := bytes.NewBufferString(fmt.Sprintf(crashMessage, now.Format(crashlogTimestampFormat), r, debug.Stack()))
-	crashlogPath := filepath.Join(logDirectory, fmt.Sprintf(crashlogFilename, now.Format(crashlogTimestampFormat)))
-
-	// that would REALLY suck
-	if err := ioutil.WriteFile(crashlogPath, crashlogBytes.Bytes(), os.ModePerm); err != nil {
-		panic(fmt.Errorf("can't even write the crashlog file contents: %w", err))
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
 	}
-
-	d.logger.Errorw("Encountered and logged panic, crashing",
-		"crashlogPath", crashlogPath,
-		"error", r)
-
-	d.notifier.Notify("Unexpected crash occurred...",
-		fmt.Sprintf("More details in %s", crashlogPath))
-
-	// bye :(
-	d.signalStop()
-	d.logger.Errorw("Quitting", "exitCode", 1)
-	os.Exit(1)
+	defer f.Close()
+	return debug.SetCrashOutput(f, debug.CrashOptions{})
 }

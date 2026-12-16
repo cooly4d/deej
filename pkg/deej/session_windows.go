@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 
 	ole "github.com/go-ole/go-ole"
 	ps "github.com/mitchellh/go-ps"
@@ -33,7 +34,7 @@ type masterSession struct {
 
 	eventCtx *ole.GUID
 
-	stale bool // when set to true, we should refresh sessions on the next call to SetVolume
+	stale atomic.Bool // when set to true, we should refresh sessions on the next call to SetVolume
 }
 
 func newWCASession(
@@ -41,6 +42,7 @@ func newWCASession(
 	control *wca.IAudioSessionControl2,
 	volume *wca.ISimpleAudioVolume,
 	pid uint32,
+	byPID map[int]ps.Process,
 	eventCtx *ole.GUID,
 ) (*wcaSession, error) {
 
@@ -59,13 +61,7 @@ func newWCASession(
 	} else {
 
 		// find our session's process name
-		process, err := ps.FindProcess(int(pid))
-		if err != nil {
-			logger.Warnw("Failed to find process name by ID", "pid", pid, "error", err)
-			defer s.Release()
-
-			return nil, fmt.Errorf("find process name by pid: %w", err)
-		}
+		process := byPID[int(pid)]
 
 		// this PID may be invalid - this means the process has already been
 		// closed and we shouldn't create a session for it.
@@ -80,7 +76,7 @@ func newWCASession(
 
 		// Attribute embedded Edge WebView2 audio sessions (e.g. Tauri apps like Cider)
 		// to their real host application by walking up the parent process chain.
-		if hostExe, ok := resolveWebViewHostExecutable(process); ok {
+		if hostExe, ok := resolveWebViewHostExecutable(process, byPID); ok {
 			s.processName = hostExe
 			s.name = hostExe
 			s.humanReadableDesc = fmt.Sprintf("%s via msedgewebview2.exe (pid %d)", hostExe, s.pid)
@@ -146,7 +142,7 @@ func (s *wcaSession) SetVolume(v float32) error {
 		return errRefreshSessions
 	}
 
-	s.logger.Debugw("Adjusting session volume", "to", fmt.Sprintf("%.2f", v))
+	s.logger.Debugw("Adjusting session volume", "to", v)
 
 	return nil
 }
@@ -173,7 +169,7 @@ func (s *masterSession) GetVolume() float32 {
 }
 
 func (s *masterSession) SetVolume(v float32) error {
-	if s.stale {
+	if s.stale.Load() {
 		s.logger.Warnw("Session expired because default device has changed, triggering session refresh")
 		return errRefreshSessions
 	}
@@ -186,7 +182,7 @@ func (s *masterSession) SetVolume(v float32) error {
 		return fmt.Errorf("adjust session volume: %w", err)
 	}
 
-	s.logger.Debugw("Adjusting session volume", "to", fmt.Sprintf("%.2f", v))
+	s.logger.Debugw("Adjusting session volume", "to", v)
 
 	return nil
 }
@@ -202,12 +198,12 @@ func (s *masterSession) String() string {
 }
 
 func (s *masterSession) markAsStale() {
-	s.stale = true
+	s.stale.Store(true)
 }
 
 // resolveWebViewHostExecutable walks up the parent process tree for msedgewebview2.exe
 // audio utility subprocesses to find the real host application (e.g. Cider.exe).
-func resolveWebViewHostExecutable(process ps.Process) (string, bool) {
+func resolveWebViewHostExecutable(process ps.Process, byPID map[int]ps.Process) (string, bool) {
 	if !strings.EqualFold(process.Executable(), "msedgewebview2.exe") {
 		return "", false
 	}
@@ -219,8 +215,8 @@ func resolveWebViewHostExecutable(process ps.Process) (string, bool) {
 			break
 		}
 
-		parent, err := ps.FindProcess(ppid)
-		if err != nil || parent == nil {
+		parent := byPID[ppid]
+		if parent == nil {
 			break
 		}
 

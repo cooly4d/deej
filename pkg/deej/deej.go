@@ -98,6 +98,10 @@ func (d *Deej) Initialize() error {
 		return fmt.Errorf("init session map: %w", err)
 	}
 
+	// Also resume monitoring when launched directly from the executable.
+	if err := setWatchdogPaused(false); err != nil {
+		d.logger.Warnw("Could not resume watchdog", "error", err)
+	}
 	// decide whether to run with/without tray
 	if _, noTraySet := os.LookupEnv(envNoTray); noTraySet {
 
