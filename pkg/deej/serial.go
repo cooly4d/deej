@@ -11,7 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jacobsa/go-serial/serial"
 	"go.uber.org/zap"
 
 	"github.com/omriharel/deej/pkg/deej/util"
@@ -36,9 +35,8 @@ type SerialIO struct {
 	connStopChan chan struct{}
 	reconnecting bool
 
-	connected   bool
-	connOptions serial.OpenOptions
-	conn        io.ReadWriteCloser
+	connected bool
+	conn      io.ReadCloser
 
 	frameMu                    sync.Mutex
 	rawValues                  []uint16
@@ -140,37 +138,11 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 		return err
 	}
 
-	// set minimum read size according to platform (0 for windows, 1 for linux)
-	// this prevents a rare bug on windows where serial reads get congested,
-	// resulting in significant lag
-	minimumReadSize := 0
-	if util.Linux() {
-		minimumReadSize = 1
-	}
-
-	// Leave InterCharacterTimeout at 0 (stock deej). On Windows go-serial then sets
-	// ReadTotalTimeoutConstant to MAXDWORD-1, so the CH340 driver never arms a per-read timeout timer.
-	// Any finite value (50ms, 5s) arms and cancels a kernel timer on every ReadFile, and CH341S64.SYS
-	// (3.9.2024.9 and 4.0.2026.2 alike) races that cancel against read completion: a DPC dereferences
-	// NULL+0x38 and bugchecks with 0xD1 at CH341S64+0x48a1. That blue-screened the PC on 2026-12-08,
-	// 12-09 and 12-16, only with builds that set a timeout. Empty CH340 reads are handled in readLine
-	// (io.ErrNoProgress backoff), so no timeout is needed for them.
-	connOptions := serial.OpenOptions{
-		PortName:        portName,
-		BaudRate:        uint(sio.deej.config.ConnectionInfo.BaudRate),
-		DataBits:        8,
-		StopBits:        1,
-		MinimumReadSize: uint(minimumReadSize),
-	}
-
-	sio.logger.Debugw("Attempting serial connection",
-		"comPort", connOptions.PortName,
-		"baudRate", connOptions.BaudRate,
-		"minReadSize", minimumReadSize)
-
-	conn, err := serial.Open(connOptions)
+	baud := uint(sio.deej.config.ConnectionInfo.BaudRate)
+	sio.logger.Debugw("Attempting serial connection", "comPort", portName, "baudRate", baud)
+	conn, err := openSerialPort(portName, baud)
 	if err != nil {
-		sio.logger.Warnw("Failed to open serial connection", "comPort", connOptions.PortName, "error", err)
+		sio.logger.Warnw("Failed to open serial connection", "comPort", portName, "error", err)
 		return fmt.Errorf("open serial connection: %w", err)
 	}
 
@@ -182,19 +154,19 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 		_ = conn.Close()
 		return errors.New("serial: shutting down")
 	}
-	sio.connOptions = connOptions
+	sio.comPort, sio.baudRate = portName, baud
 	sio.conn = conn
 	sio.connected = true
 	sio.connStopChan = connStopChan
 	sio.resetSliders.Store(true)
 	sio.mu.Unlock()
 
-	namedLogger := sio.logger.Named(strings.ToLower(connOptions.PortName))
+	namedLogger := sio.logger.Named(strings.ToLower(portName))
 	if notifyReconnect {
-		namedLogger.Infow("Reconnected", "conn", conn)
-		sio.deej.notifier.Notify("deej reconnected", fmt.Sprintf("Connected to %s.", connOptions.PortName))
+		namedLogger.Infow("Reconnected", "reader", serialReaderMode)
+		sio.deej.notifier.Notify("deej reconnected", fmt.Sprintf("Connected to %s.", portName))
 	} else {
-		namedLogger.Infow("Connected", "conn", conn)
+		namedLogger.Infow("Connected", "reader", serialReaderMode)
 	}
 
 	// read lines until intentionally stopped or USB disconnected
@@ -205,7 +177,7 @@ func (sio *SerialIO) connectOnce(notifyReconnect bool) error {
 		for {
 			select {
 			case <-connStopChan:
-				sio.closeConn(namedLogger, conn)
+				// stopConnection owns the close on an intentional stop.
 				return
 			case readErr := <-errChannel:
 				sio.closeConn(namedLogger, conn)
@@ -334,11 +306,14 @@ func (sio *SerialIO) setupOnConfigReload() {
 
 				// if connection params have changed, attempt to stop and start the connection
 				configuredPort := strings.TrimSpace(sio.deej.config.ConnectionInfo.COMPort)
+				sio.mu.Lock()
+				port, baud := sio.comPort, sio.baudRate
+				sio.mu.Unlock()
 				portChanged := !strings.EqualFold(configuredPort, autoCOMPortKeyword) &&
 					configuredPort != "" &&
-					!strings.EqualFold(configuredPort, sio.connOptions.PortName)
+					!strings.EqualFold(configuredPort, port)
 
-				if portChanged || uint(sio.deej.config.ConnectionInfo.BaudRate) != sio.connOptions.BaudRate {
+				if portChanged || uint(sio.deej.config.ConnectionInfo.BaudRate) != baud {
 
 					sio.logger.Info("Detected change in connection parameters, attempting to renew connection")
 					sio.stopConnection()
@@ -357,13 +332,15 @@ func (sio *SerialIO) setupOnConfigReload() {
 	}()
 }
 
-func (sio *SerialIO) closeConn(logger *zap.SugaredLogger, conn io.ReadWriteCloser) {
+func (sio *SerialIO) closeConn(logger *zap.SugaredLogger, conn io.ReadCloser) {
 	sio.mu.Lock()
-	if sio.conn == conn {
-		sio.conn = nil
-		sio.connected = false
-		sio.connStopChan = nil
+	if sio.conn != conn {
+		sio.mu.Unlock()
+		return
 	}
+	sio.conn = nil
+	sio.connected = false
+	sio.connStopChan = nil
 	sio.mu.Unlock()
 
 	if conn != nil {
