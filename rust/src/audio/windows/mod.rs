@@ -534,6 +534,24 @@ mod tests {
         }
     }
 
+    /// Needs an output device, whose volume it changes. Set `DEEJ_TEST_AUDIO=1`.
+    #[test]
+    fn controls_the_default_device_live() {
+        if std::env::var("DEEJ_TEST_AUDIO").as_deref() != Ok("1") {
+            return;
+        }
+        let mut backend = new_backend(&Logger::nop()).unwrap();
+        let sessions = backend.get_all_sessions().unwrap();
+        let master = &sessions[0];
+        let before = master.volume();
+        for value in [0.25, 0.75, before] {
+            master.set_volume(value).unwrap();
+            assert!((master.volume() - value).abs() < 0.01);
+        }
+        // the default device is also there under its own name
+        assert!(sessions.iter().any(|s| s.key().ends_with(')')));
+    }
+
     #[test]
     fn sessions_may_outlive_the_backend() {
         let mut backend = new_backend(&Logger::nop()).unwrap();

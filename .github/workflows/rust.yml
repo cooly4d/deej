@@ -8,6 +8,11 @@ on:
     branches: [master]
     paths: ["rust/**", ".github/workflows/rust.yml"]
   workflow_dispatch:
+    inputs:
+      devices:
+        description: Also test with a virtual sound card and serial port
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -155,3 +160,69 @@ jobs:
           name: deej-rust-linux
           path: rust/dist/deej-release
           if-no-files-found: error
+
+  # The only way to run the audio and serial code against real Windows drivers here.
+  # By hand only, because it downloads third-party drivers.
+  devices:
+    if: github.event_name == 'workflow_dispatch' && inputs.devices
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: rust
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          save-if: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: deej-rust-windows
+          path: package
+
+      - name: Install a virtual sound card
+        uses: LABSN/sound-ci-helpers@19599c3a177e6420c061a473b5aa63d1bc73c925
+
+      - name: Audio tests
+        run: |
+          $outputs = @(Get-PnpDevice -Class AudioEndpoint -Status OK | Where-Object InstanceId -like '*{0.0.0.*' | ForEach-Object FriendlyName)
+          "Outputs: $($outputs -join ', ')"
+          $env:DEEJ_TEST_AUDIO = 1
+          if ($outputs.Count -ge 2) {
+              $env:DEEJ_TEST_AUDIO_SWITCH = 1
+              $env:DEEJ_TEST_AUDIO_DEVICE_A, $env:DEEJ_TEST_AUDIO_DEVICE_B = $outputs[0..1]
+          }
+          cargo test --locked --lib audio -- --test-threads=1
+          exit $LASTEXITCODE
+
+      - name: Install a virtual serial port pair
+        run: |
+          $dir = "$env:RUNNER_TEMP\com0com"
+          New-Item -ItemType Directory $dir | Out-Null
+          curl.exe -sSfL -o "$dir\com0com.zip" 'https://sourceforge.net/projects/com0com/files/com0com/3.0.0.0/com0com-3.0.0.0-i386-and-x64-signed.zip/download'
+          if ((Get-FileHash "$dir\com0com.zip").Hash -ne '6E5D4359865277430D4AE88C73FB7E648A0ED8E81AEA5002478179CFCB0BB0E1') { throw 'wrong download' }
+          Expand-Archive "$dir\com0com.zip" $dir
+          $setup = "$dir\Setup_com0com_v3.0.0.0_W7_x64_signed.exe"
+          # Without this Windows asks whether to trust the publisher.
+          (Get-AuthenticodeSignature $setup).SignerCertificate | Export-Certificate -FilePath "$dir\com0com.cer" | Out-Null
+          Import-Certificate "$dir\com0com.cer" -CertStoreLocation Cert:\LocalMachine\TrustedPublisher | Out-Null
+          $env:CNC_INSTALL_CNCA0_CNCB0_PORTS = 'NO'
+          $env:CNC_INSTALL_COMX_COMX_PORTS = 'NO'
+          Start-Process $setup /S -Wait
+          Set-Location "${env:ProgramFiles(x86)}\com0com"
+          .\setupc.exe --silent install PortName=COM21 PortName=COM22
+          Start-Sleep 3
+          .\setupc.exe list
+          [IO.Ports.SerialPort]::GetPortNames()
+
+      - name: Drive deej
+        run: scripts\windows\test-devices.ps1 -Exe "$PWD\..\package\deej-debug.exe" -DeejPort COM21 -BoardPort COM22

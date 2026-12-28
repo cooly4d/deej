@@ -4,6 +4,8 @@ This document lists the various scripts in the project and their purposes.
 
 > Note: All scripts are meant to be run from the root of the repository, i.e. from the _root_ `deej` directory: `.\pkg\deej\scripts\...\whatever.bat`. They're not guaranteed to work correctly if run from another directory.
 
+The Rust version has its own build scripts in [`rust/scripts`](../../../rust/scripts).
+
 ### Windows
 
 - [`build-dev.bat`](./windows/build-dev.bat): Builds deej with a console window, for development purposes

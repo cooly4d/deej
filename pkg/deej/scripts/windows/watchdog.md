@@ -7,6 +7,8 @@ MinGW from this directory.
 gcc -Os -s -municode -mwindows watchdog.c -o deej-watchdog.exe
 ```
 
+The [Rust version](../../../../rust/README.md) includes a port of this watchdog that needs no MinGW and works with the same launcher.
+
 Keep the watcher and start-deej.ps1 beside deej.exe and config.yaml. Run
 deej-watchdog.exe at interactive logon with no execution time limit and a
 single instance. It waits on the installed process handle, logs its exit code
