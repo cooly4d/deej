@@ -1,0 +1,157 @@
+name: Rust
+
+on:
+  push:
+    branches: [master]
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  pull_request:
+    branches: [master]
+    paths: ["rust/**", ".github/workflows/rust.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    defaults:
+      run:
+        working-directory: rust
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: scripts/linux/build-all.sh
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        shell: cmd
+        run: scripts\windows\build-all.bat
+
+      # Runners have no PulseAudio, so deej must give up cleanly. The empty runtime dir makes sure.
+      - name: Smoke test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          smoke=$(mktemp -d)
+          mkdir "$smoke/runtime"
+          export DEEJ_NO_TRAY_ICON=1 XDG_RUNTIME_DIR="$smoke/runtime"
+          unset PULSE_SERVER
+          dist=$PWD/dist
+          cd "$smoke"
+          for build in dev release; do
+            status=0
+            timeout 30 "$dist/deej-$build" 2> "$build.log" || status=$?
+            echo "deej-$build exited with $status"
+            cat "$build.log"
+            test "$status" -eq 1
+          done
+          cat logs/deej-latest-run.log
+          grep -q 'FATAL.*Failed to create' dev.log
+          grep -q 'fatal.*Failed to create' logs/deej-latest-run.log
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          New-Item -ItemType Directory dist\package | Out-Null
+          Copy-Item dist\deej-release.exe dist\package\deej.exe
+          Copy-Item dist\deej-dev.exe dist\package\deej-debug.exe
+          Copy-Item dist\deej-watchdog.exe, dist\deej.pdb, scripts\windows\README.txt dist\package
+          Copy-Item ..\pkg\deej\scripts\windows\start-deej.ps1 dist\package
+          Copy-Item ..\config.yaml dist\package\config.example.yaml
+
+      # Windows PowerShell, because that is what runs the launcher on a real machine.
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          DEEJ_NO_TRAY_ICON: 1
+        run: |
+          $install = Join-Path $env:RUNNER_TEMP 'smoke'
+          $runLog = "$install\logs\deej-latest-run.log"
+          New-Item -ItemType Directory "$install\logs" | Out-Null
+          Copy-Item dist\package\* $install
+          Copy-Item ..\config.yaml $install
+
+          # Without an audio device deej exits with 1 and a fatal log line. With one it keeps running.
+          foreach ($name in 'deej', 'deej-debug') {
+              $stderr = "$install\logs\$name-smoke.log"
+              $process = Start-Process "$install\$name.exe" -WorkingDirectory $install -RedirectStandardError $stderr -PassThru
+              $null = $process.Handle # otherwise ExitCode stays empty
+              if ($process.WaitForExit(15000)) {
+                  "$name exited with $($process.ExitCode)"
+                  Get-Content $stderr
+                  $log = if ($name -eq 'deej') { $runLog } else { $stderr }
+                  if ($process.ExitCode -ne 1 -or -not (Select-String 'fatal' $log -Quiet)) {
+                      throw "$name did not exit cleanly"
+                  }
+              } else {
+                  "$name keeps running"
+                  Stop-Process -InputObject $process
+                  $process.WaitForExit()
+              }
+          }
+          Get-Content $runLog
+
+          # The watchdog has to bring deej up through the launcher, which waits up to 20 s for a serial port.
+          Remove-Item $runLog
+          $watchdog = Start-Process "$install\deej-watchdog.exe" -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          while (-not (Test-Path $runLog) -and (Get-Date) -lt $deadline) { Start-Sleep 1 }
+          Stop-Process -InputObject $watchdog
+          Stop-Process -Name deej -ErrorAction SilentlyContinue
+          Get-Content "$install\logs\watchdog.log"
+          if (-not (Select-String 'requesting Ensure pid=0 code=0x00000000' "$install\logs\watchdog.log" -Quiet)) {
+              throw 'The watchdog did not ask for a launch'
+          }
+          if (-not (Test-Path $runLog)) { throw 'The launcher did not start deej' }
+
+      - name: Upload (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/upload-artifact@v7
+        with:
+          name: deej-rust-windows
+          path: rust/dist/package/
+          if-no-files-found: error
+
+      - name: Upload (Linux)
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v7
+        with:
+          name: deej-rust-linux
+          path: rust/dist/deej-release
+          if-no-files-found: error

@@ -1,0 +1,75 @@
+[package]
+name = "deej"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+description = "Hardware volume mixer client for Windows and Linux (Rust port)"
+license = "MIT"
+publish = false
+default-run = "deej"
+
+[lib]
+name = "deej"
+
+[[bin]]
+name = "deej"
+path = "src/main.rs"
+
+[[bin]]
+name = "deej-watchdog"
+path = "src/bin/deej-watchdog.rs"
+
+[dependencies]
+anyhow = "1"
+ctrlc = { version = "3.5", features = ["termination"] }
+notify = "9"
+regex-lite = "0.1"
+yaml-rust2 = "0.13"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.4", features = ["blocking"] }
+notify-rust = "4.19"
+pulseaudio = "0.3"
+
+[target.'cfg(windows)'.dependencies]
+# What notify-rust uses on Windows; used directly because only it can set the app logo.
+tauri-winrt-notification = "0.8"
+tray-icon = { version = "0.29", default-features = false }
+windows-core = "0.101"
+
+[target.'cfg(windows)'.dependencies.windows]
+version = "0.101"
+features = [
+    "Win32_Devices_Communication",
+    "Win32_Devices_FunctionDiscovery",
+    "Win32_Foundation",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Environment",
+    "Win32_System_IO",
+    "Win32_System_Kernel",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+# Panics must run the crash hook, which ends the process itself (see crash.rs).
+panic = "unwind"
+debug = "line-tables-only"
+lto = "thin"
