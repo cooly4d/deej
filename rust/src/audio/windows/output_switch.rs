@@ -127,7 +127,9 @@ mod tests {
     fn policy_config_works_on_our_kind_of_thread() {
         crate::audio::windows::tests::live_tests_wanted();
         let _backend = new_backend(&Logger::nop()).unwrap();
-        if let Err(error) = create_policy_config() {
+        // Not inside the `if let`: as part of the last expression it would outlive the backend, and COM.
+        let policy_config = create_policy_config();
+        if let Err(error) = &policy_config {
             assert_ne!(error.code(), E_NOINTERFACE);
         }
     }
