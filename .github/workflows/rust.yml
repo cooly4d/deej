@@ -201,10 +201,11 @@ jobs:
               $env:DEEJ_TEST_AUDIO_SWITCH = 1
               $env:DEEJ_TEST_AUDIO_DEVICE_A, $env:DEEJ_TEST_AUDIO_DEVICE_B = $outputs[0..1]
           }
-          cargo test --locked --lib audio -- --test-threads=1
+          cargo test --locked --lib audio -- --test-threads=1 --nocapture
           exit $LASTEXITCODE
 
       - name: Install a virtual serial port pair
+        if: ${{ !cancelled() }}
         run: |
           $dir = "$env:RUNNER_TEMP\com0com"
           New-Item -ItemType Directory $dir | Out-Null
@@ -225,4 +226,5 @@ jobs:
           [IO.Ports.SerialPort]::GetPortNames()
 
       - name: Drive deej
+        if: ${{ !cancelled() }}
         run: scripts\windows\test-devices.ps1 -Exe "$PWD\..\package\deej-debug.exe" -DeejPort COM21 -BoardPort COM22

@@ -506,11 +506,22 @@ fn text_property(properties: &IPropertyStore, key: &PROPERTYKEY) -> windows::cor
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    /// With a sound card present, also reports native faults, which otherwise end the test run
+    /// without a word.
+    pub fn live_tests_wanted() -> bool {
+        let wanted = std::env::var("DEEJ_TEST_AUDIO").as_deref() == Ok("1");
+        if wanted {
+            crate::crash::install(false).unwrap();
+        }
+        wanted
+    }
 
     #[test]
     fn backend_can_be_created_again_on_the_same_thread() {
+        live_tests_wanted();
         for _ in 0..2 {
             drop(new_backend(&Logger::nop()).unwrap());
         }
@@ -537,7 +548,7 @@ mod tests {
     /// Needs an output device, whose volume it changes. Set `DEEJ_TEST_AUDIO=1`.
     #[test]
     fn controls_the_default_device_live() {
-        if std::env::var("DEEJ_TEST_AUDIO").as_deref() != Ok("1") {
+        if !live_tests_wanted() {
             return;
         }
         let mut backend = new_backend(&Logger::nop()).unwrap();

@@ -101,6 +101,7 @@ mod tests {
 
     #[test]
     fn answers_from_the_cache_during_the_cooldown() {
+        crate::audio::windows::tests::live_tests_wanted();
         let mut foreground = ForegroundWindow::new();
         assert!(foreground.process_names().unwrap().is_empty());
 
