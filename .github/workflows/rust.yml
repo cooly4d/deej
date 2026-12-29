@@ -13,6 +13,10 @@ on:
         description: Also test with a virtual sound card and serial port
         type: boolean
         default: true
+      compare:
+        description: Also compare the speed and memory use with the Go version (needs the virtual devices)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -230,3 +234,16 @@ jobs:
       - name: Drive deej
         if: ${{ !cancelled() }}
         run: scripts\windows\test-devices.ps1 -Exe "$PWD\..\package\deej-debug.exe" -DeejPort COM21 -BoardPort COM22
+
+      - uses: actions/setup-go@v7
+        if: inputs.compare
+        with:
+          go-version: '1.23' # like main.yml
+          cache: false
+
+      - name: Compare with the Go version
+        if: inputs.compare
+        run: |
+          cmd /c ..\pkg\deej\scripts\windows\build-release.bat
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          scripts\windows\compare-go.ps1 -Go ..\deej-release.exe -Rust ..\package\deej.exe -DeejPort COM21 -BoardPort COM22
