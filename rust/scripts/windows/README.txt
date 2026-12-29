@@ -17,6 +17,10 @@ Install over an existing deej
 4. Extract the zip into the deej folder and replace the files.
 5. Start deej the way you usually do, then deej-watchdog.exe if you use it.
 
+Find a problem with deej-debug.exe
+Do step 2 first. A running watchdog would start deej.exe next to it, and only
+one of them can use the serial port.
+
 New install
 Copy config.example.yaml to config.yaml, edit it and start deej.exe.
 

@@ -194,7 +194,7 @@ impl State {
             "Detected config reload, attempting to re-acquire all audio sessions"
         );
         self.last_audio_switch_zone = None;
-        self.refresh(false, &self.config.get());
+        self.refresh(true, &self.config.get());
     }
 
     /// Fills the map, which must be empty.
@@ -738,14 +738,11 @@ mod tests {
         state.slider_moved(event(3, 0.9));
         assert_eq!(fake.calls(), ["output Speakers", "drop master", "scan"]);
 
-        // The scan is too recent to repeat, but the switch still starts over.
-        state.config_reloaded();
-        assert!(fake.calls().is_empty());
-        state.slider_moved(event(3, 0.9));
-        assert_eq!(fake.calls(), ["output Speakers", "drop master", "scan"]);
-        age(&mut state, 5);
+        // Scans however recent the last one was, for the new `deej.unmapped`.
         state.config_reloaded();
         assert_eq!(fake.calls(), ["drop master", "scan"]);
+        state.slider_moved(event(3, 0.9));
+        assert_eq!(fake.calls(), ["output Speakers", "drop master", "scan"]);
     }
 
     #[test]

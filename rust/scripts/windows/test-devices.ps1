@@ -105,6 +105,9 @@ try {
         Write-Host 'FAIL handles keep growing'
         $script:failures++
     }
+    # The loop may have ended near the value we are about to check, which deej would then skip.
+    Send '1023|256|768|100'
+    Start-Sleep 1
     $script:position = (Read-Log).Length
     Send '512|256|768|100'
     Expect 'still follows the sliders' '"to": 0\.5\}'

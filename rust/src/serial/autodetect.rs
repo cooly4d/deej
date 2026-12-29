@@ -75,7 +75,10 @@ mod registry {
     pub fn detect() -> Result<Match> {
         let active = active_ports().context("read active serial ports")?;
         // Without the USB list, a single port can still be used.
-        let usb_ids = sub_keys(USB_DEVICES).unwrap_or_default();
+        let usb_ids = match active.is_empty() {
+            true => Vec::new(),
+            false => sub_keys(USB_DEVICES).unwrap_or_default(),
+        };
         choose(&active, &usb_ids, usb_ports).context("no active Arduino/USB-serial COM port found")
     }
 

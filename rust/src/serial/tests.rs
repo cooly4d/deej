@@ -212,9 +212,7 @@ fn going_back_from_a_busy_port_reconnects_at_once() {
     rig.board();
     rig.failures.lock().unwrap().extend([PermissionDenied; 3]);
     rig.reload("COM7", 9600);
-    while rig.opens.load(SeqCst) < 4 {
-        thread::sleep(MS);
-    }
+    wait_until("tries the new port", || rig.opens.load(SeqCst) == 4);
     rig.reload("COM4", 9600);
     assert_eq!(rig.board().name, "COM4");
 }

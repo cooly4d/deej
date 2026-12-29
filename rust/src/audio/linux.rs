@@ -136,16 +136,8 @@ impl PulseBackend {
             "session" => format_args!("<session: {name}, vol: {:.2}>", session.volume()));
         session
     }
-}
 
-impl AudioBackend for PulseBackend {
-    fn get_all_sessions(&mut self) -> Result<Vec<Box<dyn Session>>> {
-        // The server was restarted or didn't answer in time.
-        if self.client.borrow().stream.is_none() {
-            let client = connect(&self.logger, &self.servers, self.cookie)?;
-            self.client.replace(client);
-        }
-
+    fn scan(&self) -> Result<Vec<Box<dyn Session>>> {
         let mut sessions: Vec<Box<dyn Session>> = Vec::new();
 
         match self.master_sink_session() {
@@ -163,6 +155,19 @@ impl AudioBackend for PulseBackend {
             .context("enumerate audio sessions")?;
 
         Ok(sessions)
+    }
+}
+
+impl AudioBackend for PulseBackend {
+    fn get_all_sessions(&mut self) -> Result<Vec<Box<dyn Session>>> {
+        let sessions = self.scan();
+        if sessions.is_ok() || self.client.borrow().stream.is_some() {
+            return sessions;
+        }
+        // The connection is gone, for example because the server was restarted.
+        let client = connect(&self.logger, &self.servers, self.cookie)?;
+        self.client.replace(client);
+        self.scan()
     }
 
     fn set_default_output(&mut self, _device_name: &str) -> Result<OutputSwitch> {
@@ -814,7 +819,9 @@ mod tests {
     #[test]
     fn a_scan_replaces_a_lost_connection() {
         let (mut backend, _) = connect(FakeServer::default());
-        backend.client.borrow_mut().stream = None;
+        // Looks open until it is used, like after a server restart.
+        let stream = std::os::unix::net::UnixStream::pair().unwrap().0;
+        backend.client.borrow_mut().stream = Some(Box::new(stream));
         assert!(backend.get_all_sessions().is_err(), "no server");
 
         backend.servers = FakeServer {

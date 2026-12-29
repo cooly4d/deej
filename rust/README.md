@@ -83,7 +83,7 @@ Meant to be better, or unavoidable. Everything else should match.
 **Config**
 
 - Saves that replace `config.yaml` (as many editors do) trigger a reload, and a second save within half a second is
-  loaded afterwards instead of being ignored.
+  loaded afterwards instead of being ignored. Each reload updates `deej.unmapped`, even right after a scan.
 - `config.json`, `config.toml` and similar files are ignored. Go preferred them over `config.yaml`.
 - A few exotic YAML forms are read differently, for example a quoted string continued on a less indented line.
 
@@ -92,7 +92,7 @@ Meant to be better, or unavoidable. Everything else should match.
 - Notifications on Windows no longer start a PowerShell process. Windows versions before 10 get none.
 - If the Windows taskbar isn't ready yet, the tray icon is retried every 3 seconds.
 - The Linux tray uses StatusNotifierItem over D-Bus and needs no GTK. Some desktops, such as GNOME, need an
-  extension to show it.
+  extension to show it. The menu entries have no icons.
 
 **Logs**
 
