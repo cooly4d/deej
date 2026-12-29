@@ -157,6 +157,8 @@ impl SerialIo {
                 return;
             }
             state.renew = true;
+            // So that going back to the old settings counts as a change too.
+            state.settings = None;
             state.port.take()
         };
         info!(
@@ -225,10 +227,14 @@ impl SerialIo {
                             debug!(self.logger, "Renewed connection successfully");
                             connection = new;
                         }
-                        Err(e) => warn!(
-                            self.logger,
-                            "Failed to renew connection after parameter change", "error" => &e
-                        ),
+                        Err(e) => {
+                            warn!(
+                                self.logger,
+                                "Failed to renew connection after parameter change", "error" => &e
+                            );
+                            // Unlike at startup nobody is told and deej goes on, so keep trying.
+                            retry.get_or_insert(false);
+                        }
                     }
                 }
                 (Next::Retry, notify) => {

@@ -40,31 +40,37 @@ const PACKET_HEADER_SIZE: usize = 10;
 /// Call on the thread that will use the backend.
 pub fn new_backend(logger: &Logger) -> Result<Box<dyn AudioBackend>> {
     let servers = std::env::var("PULSE_SERVER").unwrap_or_else(|_| default_server());
-    let backend = PulseBackend::new(logger, &servers, read_cookie)?;
+    let backend = PulseBackend::new(logger, servers, read_cookie)?;
     Ok(Box::new(backend))
+}
+
+fn connect(logger: &Logger, servers: &str, cookie: fn() -> Result<Vec<u8>>) -> Result<Client> {
+    let mut client = Client::connect(servers, cookie)
+        .inspect_err(|e| warn!(logger, "Failed to establish PulseAudio connection", "error" => e))
+        .context("establish PulseAudio connection")?;
+
+    let mut props = Props::new();
+    props.set(Prop::ApplicationName, c"deej");
+    client.request(&Command::SetClientName(props))?;
+    Ok(client)
 }
 
 struct PulseBackend {
     logger: Logger,
     session_logger: Logger,
+    servers: String,
+    cookie: fn() -> Result<Vec<u8>>,
     client: Rc<RefCell<Client>>,
 }
 
 impl PulseBackend {
-    fn new(logger: &Logger, servers: &str, cookie: impl Fn() -> Result<Vec<u8>>) -> Result<Self> {
-        let mut client = Client::connect(servers, cookie)
-            .inspect_err(
-                |e| warn!(logger, "Failed to establish PulseAudio connection", "error" => e),
-            )
-            .context("establish PulseAudio connection")?;
-
-        let mut props = Props::new();
-        props.set(Prop::ApplicationName, c"deej");
-        client.request(&Command::SetClientName(props))?;
-
+    fn new(logger: &Logger, servers: String, cookie: fn() -> Result<Vec<u8>>) -> Result<Self> {
+        let client = connect(logger, &servers, cookie)?;
         let backend = Self {
             logger: logger.named("session_finder"),
             session_logger: logger.named("sessions"),
+            servers,
+            cookie,
             client: Rc::new(RefCell::new(client)),
         };
         debug!(backend.logger, "Created PA session finder instance");
@@ -134,6 +140,12 @@ impl PulseBackend {
 
 impl AudioBackend for PulseBackend {
     fn get_all_sessions(&mut self) -> Result<Vec<Box<dyn Session>>> {
+        // The server was restarted or didn't answer in time.
+        if self.client.borrow().stream.is_none() {
+            let client = connect(&self.logger, &self.servers, self.cookie)?;
+            self.client.replace(client);
+        }
+
         let mut sessions: Vec<Box<dyn Session>> = Vec::new();
 
         match self.master_sink_session() {
@@ -695,7 +707,7 @@ mod tests {
     fn connect(server: FakeServer) -> (PulseBackend, Log) {
         let log = Log::default();
         let logger = Logger::plain(Box::new(log.clone()));
-        let backend = PulseBackend::new(&logger, &server.start(), || Ok(COOKIE.to_vec())).unwrap();
+        let backend = PulseBackend::new(&logger, server.start(), || Ok(COOKIE.to_vec())).unwrap();
         (backend, log)
     }
 
@@ -800,6 +812,21 @@ mod tests {
     }
 
     #[test]
+    fn a_scan_replaces_a_lost_connection() {
+        let (mut backend, _) = connect(FakeServer::default());
+        backend.client.borrow_mut().stream = None;
+        assert!(backend.get_all_sessions().is_err(), "no server");
+
+        backend.servers = FakeServer {
+            sinks: vec![sink(7, volumes([0x8000, 0x8000]))],
+            ..Default::default()
+        }
+        .start();
+        let sessions = backend.get_all_sessions().unwrap();
+        assert_eq!(sessions[0].volume(), 0.5);
+    }
+
+    #[test]
     fn no_server_is_an_error() {
         for (servers, expected) in [
             (
@@ -815,7 +842,7 @@ mod tests {
                 "establish PulseAudio connection: dial unix /nonexistent/pulse: ",
             ),
         ] {
-            let error = PulseBackend::new(&Logger::nop(), servers, || Ok(vec![]))
+            let error = PulseBackend::new(&Logger::nop(), servers.into(), || Ok(vec![]))
                 .err()
                 .unwrap();
             let error = format!("{error:#}");

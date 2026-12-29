@@ -378,6 +378,7 @@ fn is_mapped(key: &str, config: &Config) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
     use std::collections::HashSet;
     use std::sync::{Mutex, MutexGuard};
 
@@ -458,6 +459,7 @@ mod tests {
             let session = |key: &&'static str| -> Box<dyn Session> {
                 Box::new(FakeSession {
                     key,
+                    volume: Cell::new(world.volumes.get(*key).copied().unwrap_or(0.0)),
                     fake: self.0.clone(),
                 })
             };
@@ -486,6 +488,7 @@ mod tests {
 
     struct FakeSession {
         key: &'static str,
+        volume: Cell<f32>,
         fake: Fake,
     }
 
@@ -494,12 +497,7 @@ mod tests {
             self.key
         }
         fn volume(&self) -> f32 {
-            self.fake
-                .world()
-                .volumes
-                .get(self.key)
-                .copied()
-                .unwrap_or(0.0)
+            self.volume.get()
         }
         fn set_volume(&self, value: f32) -> Result<()> {
             self.fake.record(format!("{}={value}", self.key));
@@ -508,6 +506,7 @@ mod tests {
                 return Err(anyhow!("stale session"));
             }
             world.volumes.insert(self.key.into(), value);
+            self.volume.set(value);
             Ok(())
         }
         fn description(&self) -> &str {
@@ -565,9 +564,11 @@ mod tests {
         let fake = Fake::running(&["chrome.exe", "vlc.exe", "chrome.exe", "other.exe"]);
         let mut state = fake.state(config(&[(0, &["Chrome.EXE", "gone.exe", "vlc.exe"])]));
 
-        // The second Chrome session shares the fake's volume, so it is already there.
         state.slider_moved(event(0, 0.5));
-        assert_eq!(fake.calls(), ["chrome.exe=0.5", "vlc.exe=0.5"]);
+        assert_eq!(
+            fake.calls(),
+            ["chrome.exe=0.5", "chrome.exe=0.5", "vlc.exe=0.5"]
+        );
 
         state.slider_moved(event(7, 0.5));
         assert!(fake.calls().is_empty(), "unknown slider");
@@ -576,8 +577,8 @@ mod tests {
     #[test]
     fn skips_sessions_that_already_have_the_volume() {
         let fake = Fake::running(&["master", "mic"]);
-        let mut state = fake.state(config(&[(0, &["master", "mic"])]));
         fake.world().volumes.insert("master".into(), 0.5);
+        let mut state = fake.state(config(&[(0, &["master", "mic"])]));
         state.slider_moved(event(0, 0.5));
         assert_eq!(fake.calls(), ["mic=0.5"]);
     }

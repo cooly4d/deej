@@ -374,9 +374,9 @@ fn live_reload() {
 }
 
 #[test]
-fn watch_failure_only_turns_live_reload_off() {
+fn watch_failure_is_an_error() {
     let dir = TempDir::new("gone");
     let (file, _titles) = config_file(&dir, &Logger::nop());
     drop(dir);
-    assert!(file.watch(Box::new(|| {})).unwrap()._watcher.is_none());
+    assert!(file.watch(Box::new(|| {})).is_err());
 }

@@ -197,9 +197,26 @@ fn port_that_stays_busy_is_an_error() {
     thread::sleep(60 * MS);
     assert_eq!(rig.opens.load(SeqCst), 3, "no background retries");
 
-    // A reload still brings it back.
+    // After a reload it does keep trying, even when the new port is busy as well.
+    rig.failures.lock().unwrap().extend([PermissionDenied; 4]);
     rig.reload("COM7", 9600);
     assert_eq!(rig.board().name, "COM7");
+}
+
+#[test]
+fn going_back_from_a_busy_port_reconnects_at_once() {
+    let mut intervals = intervals();
+    intervals.reconnect = Duration::from_secs(60);
+    let rig = rig(&[], intervals);
+    rig.serial.start().unwrap();
+    rig.board();
+    rig.failures.lock().unwrap().extend([PermissionDenied; 3]);
+    rig.reload("COM7", 9600);
+    while rig.opens.load(SeqCst) < 4 {
+        thread::sleep(MS);
+    }
+    rig.reload("COM4", 9600);
+    assert_eq!(rig.board().name, "COM4");
 }
 
 #[test]

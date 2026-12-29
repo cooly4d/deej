@@ -98,6 +98,8 @@ jobs:
           Copy-Item dist\deej-watchdog.exe, dist\deej.pdb, scripts\windows\README.txt dist\package
           Copy-Item ..\pkg\deej\scripts\windows\start-deej.ps1 dist\package
           Copy-Item ..\config.yaml dist\package\config.example.yaml
+          # Users may not have the Visual C++ runtime; the runners do, so the smoke test can't tell.
+          if (Select-String -Path dist\package\*.exe -Pattern 'VCRUNTIME\d+\.dll' -Quiet) { throw 'needs the Visual C++ runtime' }
 
       # Windows PowerShell, because that is what runs the launcher on a real machine.
       - name: Smoke test (Windows)

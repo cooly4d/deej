@@ -74,6 +74,8 @@ Meant to be better, or unavoidable. Everything else should match.
 - All connecting and reading of the serial port runs on one thread, so a config reload can no longer race with a
   reconnect. The CH340 workaround is unchanged: zero-wait timeouts that are read back and checked, polling every
   16 ms, and reads of already queued bytes only.
+- If a changed config points to a busy port, deej keeps retrying in the background. Go gave up until the next save.
+- After losing the PulseAudio server on Linux, the next scan connects again.
 - Stopping takes 5 seconds at most. If a driver or audio call hangs, deej exits with code 1 instead of hanging too.
 - Native faults on Windows are logged to `logs/deej-crash.log` as well, and also exit with code 2.
 - `deej.current` no longer crashes when a process disappears during the lookup.
@@ -95,4 +97,4 @@ Meant to be better, or unavoidable. Everything else should match.
 **Logs**
 
 - No stack traces after warnings and errors. The wording of system, YAML and audio errors differs.
-- The executables carry version info (visible in Properties, Details).
+- `deej.exe` carries version info (visible in Properties, Details).

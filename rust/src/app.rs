@@ -257,7 +257,9 @@ fn tray_event_handler(
                 logger,
                 "Refresh sessions menu item clicked, triggering session map refresh"
             );
-            mixer.rescan();
+            // On its own thread, so a hung audio call can't keep a later Quit from being seen.
+            let mixer = mixer.clone();
+            thread::spawn(move || mixer.rescan());
         }
     })
 }
@@ -265,8 +267,18 @@ fn tray_event_handler(
 fn edit_config() -> Result<()> {
     #[cfg(windows)]
     let mut command = {
+        use std::os::windows::io::AsRawHandle;
         use std::os::windows::process::CommandExt;
+        use windows::Win32::Foundation::{
+            SetHandleInformation, HANDLE, HANDLE_FLAGS, HANDLE_FLAG_INHERIT,
+        };
         use windows::Win32::System::Threading::CREATE_NO_WINDOW;
+
+        // Notepad would inherit the log that start-deej.ps1 redirects stderr to, and keep the
+        // launcher from moving it for as long as it is open.
+        let stderr = HANDLE(std::io::stderr().as_raw_handle());
+        // SAFETY: no pointers involved. Fails without harm when there is no stderr.
+        let _ = unsafe { SetHandleInformation(stderr, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0)) };
 
         let mut command = process::Command::new("cmd.exe");
         command

@@ -39,6 +39,8 @@ fn main() -> std::process::ExitCode {
     if std::env::set_current_dir(dir).is_err() {
         return std::process::ExitCode::FAILURE;
     }
+    // Neither our log nor the launcher's stderr redirection can work without it.
+    let _ = fs::create_dir_all("logs");
     watch(&dir.join("deej.exe"))
 }
 

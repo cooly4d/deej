@@ -165,7 +165,6 @@ impl ConfigFile {
 
     /// Watches in the background until the returned value is dropped.
     /// `on_reload` runs on the watcher thread after each successful reload.
-    /// If the system can't watch files, this logs a warning and live reload stays off.
     pub fn watch(self, on_reload: Box<dyn Fn() + Send>) -> Result<ConfigWatcher> {
         debug!(self.logger, "Starting to watch user config file for changes", "path" => USER_CONFIG);
 
@@ -184,21 +183,12 @@ impl ConfigFile {
         let watcher = notify::recommended_watcher(handler).and_then(|mut watcher| {
             watcher.watch(&self.dir, RecursiveMode::NonRecursive)?;
             Ok(watcher)
-        });
-        let watcher = match watcher {
-            Ok(watcher) => watcher,
-            Err(e) => {
-                warn!(self.logger, "Failed to watch config file, live reload is off", "error" => format_args!("{e}"));
-                return Ok(ConfigWatcher { _watcher: None });
-            }
-        };
+        })?;
         thread::Builder::new()
             .name("config-watcher".into())
             .spawn(move || self.reload_on_save(&receiver, &*on_reload))
             .context("start config watcher thread")?;
-        Ok(ConfigWatcher {
-            _watcher: Some(watcher),
-        })
+        Ok(ConfigWatcher { _watcher: watcher })
     }
 
     /// Ends when the file watcher, which owns the sender, is dropped.
@@ -240,7 +230,7 @@ impl ConfigFile {
 
 /// Keeps live reload running. Dropping it stops the watcher and its thread.
 pub struct ConfigWatcher {
-    _watcher: Option<RecommendedWatcher>,
+    _watcher: RecommendedWatcher,
 }
 
 /// Whether config.yaml got new content: written in place (Linux reports `Data`, Windows `Any`),

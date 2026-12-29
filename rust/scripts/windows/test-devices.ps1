@@ -101,6 +101,10 @@ try {
     }
     $deej.Refresh()
     Write-Host "$i frames, handles $before -> $($deej.HandleCount)"
+    if ($deej.HandleCount -gt $before + 20) {
+        Write-Host 'FAIL handles keep growing'
+        $script:failures++
+    }
     $script:position = (Read-Log).Length
     Send '512|256|768|100'
     Expect 'still follows the sliders' '"to": 0\.5\}'
